@@ -45,8 +45,19 @@ const router = createRouter({
     },
     {
       path: "/limit-board",
+      redirect: to => ({ path: "/limit-board/themes", query: to.query }),
+    },
+    {
+      path: "/limit-board/themes",
       component: () => import("./views/LimitBoardView.vue"),
-      meta: { title: "连板追踪" },
+      props: { section: "themes" },
+      meta: { title: "题材强度 · 连板追踪" },
+    },
+    {
+      path: "/limit-board/ladders",
+      component: () => import("./views/LimitBoardView.vue"),
+      props: { section: "ladders" },
+      meta: { title: "收盘封板梯队 · 连板追踪" },
     },
     {
       path: "/strategy-review",

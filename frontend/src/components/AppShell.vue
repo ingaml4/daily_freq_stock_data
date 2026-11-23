@@ -4,7 +4,14 @@ import { useRoute } from "vue-router";
 
 const route = useRoute();
 const expanded = ref(false);
-const links = [
+interface NavItem {
+  label: string;
+  to: string;
+  section: string;
+  description: string;
+  children?: { label: string; to: string }[];
+}
+const links: NavItem[] = [
   {
     label: "信号发现",
     to: "/signals/vol_spike",
@@ -31,9 +38,13 @@ const links = [
   },
   {
     label: "连板追踪",
-    to: "/limit-board",
+    to: "/limit-board/themes",
     section: "/limit-board",
     description: "封板梯队与题材强度",
+    children: [
+      { label: "题材强度", to: "/limit-board/themes" },
+      { label: "收盘封板梯队", to: "/limit-board/ladders" },
+    ],
   },
 ];
 const activeLabel = computed(
@@ -41,6 +52,10 @@ const activeLabel = computed(
     links.find((item) => route.path.startsWith(item.section))?.label ||
     "信号发现",
 );
+function destination(path: string) {
+  return path.startsWith("/limit-board") && route.path.startsWith("/limit-board")
+    ? { path, query: route.query } : path;
+}
 watch(
   () => route.fullPath,
   () => {
@@ -75,19 +90,25 @@ watch(
         <span>行情工作台</span>
       </router-link>
       <nav id="workspace-nav" class="primary-nav" aria-label="主导航">
-        <router-link
-          v-for="item in links"
-          :key="item.to"
-          :to="item.to"
+        <div v-for="item in links" :key="item.to" class="nav-group">
+          <router-link
+          :to="destination(item.to)"
           class="nav-item"
           :class="{ active: route.path.startsWith(item.section) }"
           :aria-current="
-            route.path.startsWith(item.section) ? 'page' : undefined
+            !item.children && route.path.startsWith(item.section) ? 'page' : undefined
           "
         >
           <span class="nav-label">{{ item.label }}</span>
           <span class="nav-description">{{ item.description }}</span>
-        </router-link>
+          </router-link>
+          <div v-if="item.children" class="secondary-nav" :aria-label="item.label + '子导航'">
+            <router-link v-for="child in item.children" :key="child.to" :to="destination(child.to)"
+              class="subnav-item" :class="{ active: route.path === child.to }" :aria-current="route.path === child.to ? 'page' : undefined">
+              {{ child.label }}
+            </router-link>
+          </div>
+        </div>
       </nav>
       <div class="sidebar-footer">
         <span>沪深 A 股 · 北京时间</span>
@@ -99,3 +120,9 @@ watch(
     </main>
   </div>
 </template>
+
+<style scoped>
+.secondary-nav { display: grid; gap: 3px; margin: 5px 0 4px 16px; padding-left: 11px; border-left: 1px solid var(--color-border); }
+.subnav-item { padding: 6px 10px; border-radius: 6px; font-size: 12px; color: var(--color-text-muted); }
+.subnav-item:hover, .subnav-item.active { color: var(--color-accent); background: #172d3c; }
+</style>

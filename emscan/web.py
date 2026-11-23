@@ -2076,7 +2076,10 @@ def make_handler(
                     self._redirect(f"/login?next={target}")
                 return
 
-            is_page = path in ("/", "/index.html", "/summary", "/tiers", "/strategy-review", "/strategy-review/orders", "/limit-board") or path.startswith("/signals/")
+            is_page = path in (
+                "/", "/index.html", "/summary", "/tiers", "/strategy-review", "/strategy-review/orders",
+                "/limit-board", "/limit-board/themes", "/limit-board/ladders",
+            ) or path.startswith("/signals/")
             if index and index.is_file() and is_page:
                 self._send(index.read_bytes())
                 return

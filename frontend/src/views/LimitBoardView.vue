@@ -6,6 +6,7 @@ import { getJson, type LimitBoardData, type LimitBoardSource, type LimitBoardSto
 import PageState from "../components/PageState.vue";
 import { localTime, message, number, numeric, stockLink } from "../components/presentation";
 
+const props = defineProps<{ section: "themes" | "ladders" }>();
 const route = useRoute();
 const router = useRouter();
 const data = ref<LimitBoardData | null>(null);
@@ -13,6 +14,7 @@ const loading = ref(true);
 const error = ref("");
 const allThemes = ref(false);
 const rankingMode = ref<"sealed" | "relay">("sealed");
+const amountSorted = ref<Record<number, boolean>>({});
 let controller: AbortController | undefined;
 const requestedDate = computed(() => typeof route.query.date === "string" ? route.query.date : undefined);
 const selectedDate = computed(() => requestedDate.value || data.value?.date || null);
@@ -80,7 +82,27 @@ function sealAmount(value: number | null | undefined) {
   return amount >= 100_000_000 ? `${number(amount / 100_000_000)} 亿元` : `${number(amount / 10_000)} 万元`;
 }
 function selectDate(date: string) {
-  router.replace({ path: "/limit-board", query: { date } });
+  router.replace({ path: route.path, query: { ...route.query, date } });
+}
+function sectionLink(section: "themes" | "ladders") {
+  return { path: `/limit-board/${section}`, query: { ...route.query, ...(selectedDate.value ? { date: selectedDate.value } : {}) } };
+}
+function ladderStocks(height: number, stocks: LimitBoardStock[]) {
+  if (!amountSorted.value[height]) return stocks;
+  return stocks.slice().sort((a, b) => {
+    const left = numeric(a.seal_amount_yuan), right = numeric(b.seal_amount_yuan);
+    if (left === null && right === null) return a.code.localeCompare(b.code);
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return right - left || a.code.localeCompare(b.code);
+  });
+}
+function stockEvidence(row: LimitBoardStock) {
+  const notes: string[] = [];
+  if (row.streak === null && row.streak_lower_bound) notes.push(`连续板数未知，已观察至少 ${row.streak_lower_bound} 板`);
+  if (row.reason === "source_local_streak_disagreement") notes.push(`来源报告 ${row.source_streak ?? row.streak} 板；本地复核 ${row.verified_streak ?? "未知"} 板`);
+  if (row.reason) notes.push(reasonNames[row.reason] || row.reason);
+  return notes;
 }
 function themeTag(theme: LimitBoardStock["themes"][number]) {
   return h("div", { key: theme.key }, [
@@ -99,6 +121,9 @@ async function load() {
     if (!current.signal.aborted) {
       data.value = result;
       allThemes.value = false;
+      if (!requestedDate.value && result.date) {
+        await router.replace({ path: route.path, query: { ...route.query, date: result.date } });
+      }
     }
   } catch (e) {
     if (!current.signal.aborted) error.value = message(e);
@@ -107,7 +132,16 @@ async function load() {
   }
 }
 const columns: DataTableColumns<LimitBoardStock> = [
-  { title: "股票", key: "symbol", width: 155, render: row => stockLink({ ...row, url: row.xueqiu_url }) },
+  {
+    title: "股票", key: "symbol", width: 175,
+    render: row => h("div", [
+      stockLink({ ...row, url: row.xueqiu_url }),
+      stockEvidence(row).length ? h("details", { class: "stock-evidence" }, [
+        h("summary", "数据依据"),
+        ...stockEvidence(row).map(note => h("p", { class: "data-note", key: note }, note)),
+      ]) : null,
+    ]),
+  },
   {
     title: "题材 · 成分来源", key: "themes", minWidth: 260,
     render: row => row.themes.length
@@ -131,17 +165,16 @@ const columns: DataTableColumns<LimitBoardStock> = [
       row.seal_amount_observed_at ? h("div", { class: "data-note" }, localTime(row.seal_amount_observed_at)) : null,
     ]),
   },
-  {
-    title: "连续板数 / 依据", key: "streak", minWidth: 190,
-    render: row => h("div", [
-      h("span", row.streak === null ? `未知${row.streak_lower_bound ? `（已观察至少 ${row.streak_lower_bound} 板）` : ""}` : `${row.streak} 板`),
-      row.streak_method === "source_reported" ? h("div", { class: "data-note" }, `来源报告 · ${row.verified_streak === null ? "本地历史不足，未复核" : `本地复核 ${row.verified_streak} 板`}`) : null,
-      row.streak_method === "calendar_verified" ? h("div", { class: "data-note" }, "连续交易日复核") : null,
-      row.reason ? h("div", { class: "data-note" }, reasonNames[row.reason] || row.reason) : null,
-    ]),
-  },
 ];
-watch(requestedDate, load, { immediate: true });
+watch(requestedDate, date => {
+  if (data.value && date === data.value.date) {
+    controller?.abort();
+    loading.value = false;
+    error.value = "";
+    return;
+  }
+  void load();
+}, { immediate: true });
 watch(rankingMode, () => { allThemes.value = false; });
 onBeforeUnmount(() => controller?.abort());
 </script>
@@ -149,8 +182,8 @@ onBeforeUnmount(() => controller?.abort());
 <template>
   <div class="view-heading">
     <div>
-      <h1 class="view-title">连板追踪</h1>
-      <p class="view-caption">从首板到最高板，看收盘封板梯队与题材的扩散、接力。</p>
+      <h1 class="view-title">{{ props.section === "themes" ? "题材强度" : "收盘封板梯队" }}</h1>
+      <p class="view-caption">连板追踪 · {{ props.section === "themes" ? "看封板题材的扩散、接力与封单金额。" : "从首板到最高板，查看完整名单与收盘后封单金额。" }}</p>
     </div>
     <div class="board-actions">
       <n-select :value="selectedDate" :options="dates" placeholder="选择交易日" aria-label="选择交易日"
@@ -164,7 +197,7 @@ onBeforeUnmount(() => controller?.abort());
       <n-alert v-if="!data.coverage?.complete || data.gaps.length" :type="data.status === 'waiting' ? 'info' : 'warning'" :show-icon="false" class="section">
         <strong>{{ data.status === "waiting" ? "该日归档尚未就绪" : data.coverage?.complete ? "封板名单已归档，部分配套证据待补充" : "当前为已核验样本，尚不能视为完整市场名单" }}</strong>
         <p v-if="data.latest_available_date && data.latest_available_date !== data.date" class="notice-line">
-          最近归档：<router-link :to="{ path: '/limit-board', query: { date: data.latest_available_date } }">{{ data.latest_available_date }}</router-link>
+          最近归档：<router-link :to="{ path: route.path, query: { ...route.query, date: data.latest_available_date } }">{{ data.latest_available_date }}</router-link>
         </p>
         <p v-for="gap in data.gaps" :key="gap" class="notice-line">{{ gapNames[gap] || gap }}</p>
       </n-alert>
@@ -187,17 +220,19 @@ onBeforeUnmount(() => controller?.abort());
         </dl>
         <p class="data-note">行情来源 {{ data.coverage.source || "待核验" }} · 观察于 {{ localTime(data.coverage.observed_at) }}</p>
         <p class="data-note">历史窗口 {{ data.coverage.history_start || "未知" }} 至 {{ data.coverage.history_end || "未知" }} · {{ data.coverage.calendar_verified ? "按已核验交易日连续计算" : "交易日历待核验" }}</p>
+        <p class="data-note">收盘后快照封单额指涨停价买单队列金额，不是全天成交额；显示实际采集时点，不推定为精确 15:00 的盘口。</p>
       </section>
 
       <template v-if="data.publication_ready">
         <div class="board-metrics section">
           <div class="panel board-metric"><span>已确认收盘封板</span><strong>{{ data.counts.sealed }}<small>只</small></strong><p>其中 {{ data.counts.unknown_streak }} 只连续板数未知</p></div>
-          <div class="panel board-metric"><span>最高已知连板</span><strong>{{ highest || "—" }}<small>板</small></strong><p>来源连板数与本地复核逐股标注</p></div>
-          <div class="panel board-metric"><span>{{ rankingLabel }}最多的题材{{ leadingThemes.length > 1 ? "（并列）" : "" }}</span><strong class="theme-metric">{{ leadingThemeLabel }}</strong><p>{{ topTheme ? `各 ${rankingCount(topTheme)} 只 · ${rankingLabel}` : `暂无${rankingLabel}题材` }} · 封板名单 {{ data.counts.unattributed }} 只未归因</p></div>
+          <div class="panel board-metric"><span>最高已知连板</span><strong>{{ highest || "—" }}<small>板</small></strong><p>板数未知与来源差异单独提示</p></div>
+          <div v-if="props.section === 'themes'" class="panel board-metric"><span>{{ rankingLabel }}最多的题材{{ leadingThemes.length > 1 ? "（并列）" : "" }}</span><strong class="theme-metric">{{ leadingThemeLabel }}</strong><p>{{ topTheme ? `各 ${rankingCount(topTheme)} 只 · ${rankingLabel}` : `暂无${rankingLabel}题材` }} · 封板名单 {{ data.counts.unattributed }} 只未归因</p></div>
+          <div v-else class="panel board-metric"><span>触板未封</span><strong>{{ data.coverage?.broken_pool_verified ? data.counts.touched_not_sealed : "—" }}<small>只</small></strong><p>{{ data.coverage?.broken_pool_verified ? "与收盘封板名单分开统计" : "触板证据待补充" }}</p></div>
         </div>
 
-        <section class="section" aria-labelledby="themes-heading">
-          <div class="section-heading board-heading"><h2 id="themes-heading">题材强度</h2><span class="data-note">同一股票同一题材只计一次；多题材合计可大于股票数</span></div>
+        <section v-if="props.section === 'themes'" class="section" aria-label="题材排行">
+          <p class="data-note">同一股票同一题材只计一次；多题材合计可大于股票数</p>
           <n-button-group aria-label="题材排行口径">
             <n-button size="small" :type="rankingMode === 'sealed' ? 'primary' : 'default'" :aria-pressed="rankingMode === 'sealed'" @click="rankingMode = 'sealed'">全部封板</n-button>
             <n-button size="small" :type="rankingMode === 'relay' ? 'primary' : 'default'" :aria-pressed="rankingMode === 'relay'" @click="rankingMode = 'relay'">二板及以上</n-button>
@@ -222,43 +257,46 @@ onBeforeUnmount(() => controller?.abort());
               <p class="data-note theme-origin">成分依据 {{ sourceLabel(theme.sources) }}</p>
             </article>
           </div>
-          <p v-else class="panel board-empty">当前口径暂无可归因题材。已确认的股票仍保留在下方完整名单中。</p>
+          <p v-else class="panel board-empty">当前口径暂无可归因题材。已确认股票可在<router-link :to="sectionLink('ladders')">收盘封板梯队</router-link>查看。</p>
           <n-button v-if="rankedThemes.length > 10" class="theme-toggle" secondary :aria-expanded="allThemes" @click="allThemes = !allThemes">
             {{ allThemes ? "收起至前 10 项" : `展开全部 ${rankedThemes.length} 个题材` }}
           </n-button>
         </section>
 
-        <section class="section" aria-labelledby="ladders-heading">
-          <div class="section-heading board-heading"><h2 id="ladders-heading">收盘封板梯队</h2><span class="data-note">从首板到最高板 · 点击股票打开雪球</span></div>
-          <p class="data-note">收盘后快照封单额指涨停价买单队列金额，不是全天成交额；显示实际采集时点，不推定为精确 15:00 的盘口。</p>
+        <section v-if="props.section === 'ladders'" class="section" aria-label="完整封板名单">
+          <p class="data-note">从首板到最高板 · 点击股票打开雪球</p>
           <article v-for="ladder in data.ladders" :key="ladder.height" class="panel ladder-panel">
-            <div class="ladder-heading"><h3>{{ ladder.height === 1 ? "首板" : `${ladder.height} 板` }}</h3><span class="tabular">{{ ladder.count }} 只</span></div>
-            <n-data-table :columns="columns" :data="ladder.stocks" :row-key="row => row.secid" :bordered="false" :scroll-x="940" size="small" />
+            <div class="ladder-heading"><h3>{{ ladder.height === 1 ? "首板" : `${ladder.height} 板` }}</h3><span class="tabular">{{ ladder.count }} 只</span>
+              <n-button v-if="ladder.stocks.length > 1" size="small" :secondary="!amountSorted[ladder.height]" :type="amountSorted[ladder.height] ? 'primary' : 'default'" :aria-pressed="!!amountSorted[ladder.height]" @click="amountSorted[ladder.height] = !amountSorted[ladder.height]">本梯队封单额从高到低</n-button>
+              <span v-if="amountSorted[ladder.height]" class="data-note">缺数排最后</span>
+            </div>
+            <n-data-table v-if="ladder.stocks.length" :columns="columns" :data="ladderStocks(ladder.height, ladder.stocks)" :row-key="row => row.secid" :bordered="false" :scroll-x="760" size="small" />
+            <p v-else class="empty-ladder data-note">当日没有 {{ ladder.height }} 板股票。</p>
           </article>
           <p v-if="!data.ladders.length" class="panel board-empty">当前样本没有可确认连续板数的收盘封板股票。</p>
           <article v-if="data.unknown_streak.length" class="panel ladder-panel">
             <div class="ladder-heading"><h3>封板已确认 · 连续板数未知</h3><span>{{ data.unknown_streak.length }} 只</span></div>
-            <n-data-table :columns="columns" :data="data.unknown_streak" :row-key="row => row.secid" :bordered="false" :scroll-x="940" size="small" />
+            <n-data-table :columns="columns" :data="data.unknown_streak" :row-key="row => row.secid" :bordered="false" :scroll-x="760" size="small" />
           </article>
         </section>
 
-        <section class="panel observations section" aria-labelledby="observations-heading">
+        <section v-if="props.section === 'ladders'" class="panel observations section" aria-labelledby="observations-heading">
           <h2 id="observations-heading">触板与缺口</h2>
           <details v-if="data.coverage?.broken_pool_verified">
             <summary>盘中触板、收盘未封 · {{ data.counts.touched_not_sealed }} 只</summary>
             <p class="data-note">{{ touchEvidence }}</p>
-            <n-data-table :columns="columns" :data="data.touched_not_sealed" :row-key="row => row.secid" :bordered="false" :scroll-x="940" :pagination="{ pageSize: 20 }" size="small" />
+            <n-data-table :columns="columns" :data="data.touched_not_sealed" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="{ pageSize: 20 }" size="small" />
           </details>
           <p v-else class="data-note">触板未封证据待补充，暂无可核验的家数。</p>
           <details v-if="data.unknown.length">
             <summary>封板状态未判定 · {{ data.unknown.length }} 只</summary>
             <p class="data-note">交易制度、价格或历史依据不足的证券保留为未知。</p>
-            <n-data-table :columns="columns" :data="data.unknown" :row-key="row => row.secid" :bordered="false" :scroll-x="940" :pagination="{ pageSize: 20 }" size="small" />
+            <n-data-table :columns="columns" :data="data.unknown" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="{ pageSize: 20 }" size="small" />
           </details>
           <details v-if="data.previous?.status === 'verified'">
             <summary>较 {{ data.previous.date }} · 晋级 {{ data.previous.promoted.length }} 只 · 掉队 {{ data.previous.dropped.length }} 只</summary>
-            <h3>晋级</h3><n-data-table :columns="columns" :data="data.previous.promoted" :row-key="row => row.secid" :bordered="false" :scroll-x="940" :pagination="{ pageSize: 20 }" size="small" />
-            <h3>掉队</h3><n-data-table :columns="columns" :data="data.previous.dropped" :row-key="row => row.secid" :bordered="false" :scroll-x="940" :pagination="{ pageSize: 20 }" size="small" />
+            <h3>晋级</h3><n-data-table :columns="columns" :data="data.previous.promoted" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="{ pageSize: 20 }" size="small" />
+            <h3>掉队</h3><n-data-table :columns="columns" :data="data.previous.dropped" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="{ pageSize: 20 }" size="small" />
           </details>
           <p v-else class="data-note">上日名单或对照覆盖不足，暂不计算晋级与掉队。{{ reasonNames[data.previous?.reason || ""] || data.previous?.reason || "" }}</p>
         </section>
@@ -305,10 +343,15 @@ dd { margin: 4px 0 0; font-size: 18px; font-weight: 600; }
 .ladder-panel { padding: 0; margin-bottom: 14px; overflow: hidden; }
 .ladder-heading { padding: 16px 20px; border-bottom: 1px solid var(--color-border); }
 .ladder-heading > span { color: var(--color-text-muted); font-size: 13px; }
+.ladder-heading > .n-button { margin-left: auto; }
+.empty-ladder { margin: 0; padding: 18px 20px; }
 :deep(.stock-themes) { display: grid; gap: 6px; padding: 5px 0; }
 :deep(.theme-source) { display: block; font-size: 10px; margin-top: 2px; overflow-wrap: anywhere; }
 :deep(.more-stock-themes) { margin: 0; padding: 0; border: 0; }
 :deep(.more-stock-themes > summary) { color: var(--color-accent); font-size: 12px; cursor: pointer; }
+:deep(.stock-evidence) { margin-top: 6px; padding: 0; border: 0; }
+:deep(.stock-evidence > summary) { color: var(--color-text-muted); font-size: 11px; cursor: pointer; }
+:deep(.stock-evidence p) { margin: 4px 0; }
 .observations { padding: 22px 24px; }
 details { margin-top: 14px; border-top: 1px solid var(--color-border); padding-top: 14px; }
 summary { cursor: pointer; font-weight: 500; }

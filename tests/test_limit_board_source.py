@@ -72,8 +72,14 @@ def test_http_requires_auth_and_reads_only_archive(tmp_path):
     saved = {'schema_version': '1.0', 'date': DAY, 'status': 'degraded', 'ladders': [], 'themes': [],
              'generated_at': DAY + 'T15:10:00+08:00'}
     (root / (DAY + '.json')).write_text(json.dumps(saved), encoding='utf-8')
-    server = serve(lambda: Store(path), host='127.0.0.1', port=0, password='test', blocking=False)
-    url = f'http://127.0.0.1:{server.server_port}/api/limit-board'
+    dist = tmp_path / 'dist'
+    dist.mkdir()
+    shell = '<html><title>行情工作台</title></html>'.encode()
+    (dist / 'index.html').write_bytes(shell)
+    server = serve(lambda: Store(path), host='127.0.0.1', port=0, password='test',
+                   frontend_dist=dist, blocking=False)
+    base = f'http://127.0.0.1:{server.server_port}'
+    url = base + '/api/limit-board'
     try:
         assert requests.get(url, timeout=5).status_code == 401
         for query in ('date=', 'date=2026-02-30', f'date={DAY}&date={DAY}', 'oops=1'):
@@ -81,6 +87,13 @@ def test_http_requires_auth_and_reads_only_archive(tmp_path):
         result = requests.get(url, params={'date': DAY}, auth=('', 'test'), timeout=5).json()
         assert result['date'] == DAY and result['status'] == saved['status']
         assert result['ladders'] == []
+        for page in ('/limit-board', '/limit-board/themes', '/limit-board/ladders'):
+            page_url = f'{base}{page}?date={DAY}'
+            unauthenticated = requests.get(page_url, allow_redirects=False, timeout=5)
+            assert unauthenticated.status_code == 303
+            assert unauthenticated.headers['Location'] == f'/login?next={page}?date={DAY}'
+            response = requests.get(page_url, auth=('', 'test'), timeout=5)
+            assert response.status_code == 200 and response.content == shell
     finally:
         server.shutdown()
         server.server_close()
