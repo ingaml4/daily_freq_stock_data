@@ -44,6 +44,11 @@ const router = createRouter({
       meta: { title: "梯队跟踪" },
     },
     {
+      path: "/limit-board",
+      component: () => import("./views/LimitBoardView.vue"),
+      meta: { title: "连板追踪" },
+    },
+    {
       path: "/strategy-review",
       component: () => import("./views/StrategyReviewView.vue"),
       meta: { title: "策略验证" },

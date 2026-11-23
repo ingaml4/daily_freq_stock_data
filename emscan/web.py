@@ -2076,7 +2076,7 @@ def make_handler(
                     self._redirect(f"/login?next={target}")
                 return
 
-            is_page = path in ("/", "/index.html", "/summary", "/tiers", "/strategy-review", "/strategy-review/orders") or path.startswith("/signals/")
+            is_page = path in ("/", "/index.html", "/summary", "/tiers", "/strategy-review", "/strategy-review/orders", "/limit-board") or path.startswith("/signals/")
             if index and index.is_file() and is_page:
                 self._send(index.read_bytes())
                 return
@@ -2253,6 +2253,29 @@ def make_handler(
                     day = day or st.latest_date() or tz_today()
                     result = (turnover_quality(st.conn, day) if path.endswith("data-quality")
                               else opportunity_report(st, day))
+                self._send(json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8"),
+                           ctype="application/json; charset=utf-8")
+                return
+
+            if path == "/api/limit-board":
+                from .limit_board import published_report
+
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                dates = query.get("date")
+                day = dates[0] if dates and len(dates) == 1 else None
+                if not password:
+                    self._send(b'{"error":"limit_board_unavailable"}', 503, "application/json")
+                    return
+                try:
+                    if set(query) - {"date"} or ("date" in query and not day):
+                        raise ValueError()
+                    if day and dt.date.fromisoformat(day).isoformat() != day:
+                        raise ValueError()
+                except ValueError:
+                    self._send(b'{"error":"expected one date in YYYY-MM-DD"}', 400, "application/json")
+                    return
+                with store_factory() as st:
+                    result = published_report(st, day)
                 self._send(json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8"),
                            ctype="application/json; charset=utf-8")
                 return

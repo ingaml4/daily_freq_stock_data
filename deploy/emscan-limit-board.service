@@ -1,0 +1,16 @@
+[Unit]
+Description=Freeze closing limit-up pools and publish theme ladders
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/admin/daily_freq_stock_data
+EnvironmentFile=-/etc/emscan/emscan.env
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONUNBUFFERED=1
+User=admin
+ExecStart=/bin/python3 -m emscan.limit_board_source --collect --refresh-themes
+TimeoutStartSec=1800
+Nice=10
+NoNewPrivileges=yes

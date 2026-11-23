@@ -1206,6 +1206,13 @@ def _run_locked(cfg: Config, args: argparse.Namespace) -> int:
             store.record_run("run_finished", trade_date=day,
                              params={"generation": generation, "exit_code": rc,
                                      "code_version": code_version()})
+            if (store.path.parent / "limit-board-source" / (day + ".json")).is_file():
+                try:
+                    from .limit_board import materialize as materialize_limit_board
+
+                    materialize_limit_board(store, day)
+                except Exception:
+                    log.exception("连板追踪归档失败")
             if store.latest_date() == day:
                 try:
                     from .market_mainline import materialize

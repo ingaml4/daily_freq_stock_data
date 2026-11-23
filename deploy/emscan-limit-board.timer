@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish closing limit-up ladders before close review
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 15:10:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 17:05:00 Asia/Shanghai
+Persistent=false
+Unit=emscan-limit-board.service
+
+[Install]
+WantedBy=timers.target

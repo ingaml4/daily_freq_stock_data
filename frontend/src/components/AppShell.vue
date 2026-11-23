@@ -29,6 +29,12 @@ const links = [
     section: "/strategy-review",
     description: "规则比较与成交约束",
   },
+  {
+    label: "连板追踪",
+    to: "/limit-board",
+    section: "/limit-board",
+    description: "封板梯队与题材强度",
+  },
 ];
 const activeLabel = computed(
   () =>
