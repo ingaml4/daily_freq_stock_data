@@ -17,7 +17,8 @@ VERSION = '1.0'
 SHANGHAI = timezone(timedelta(hours=8))
 # Exact labels observed in the upstream concept catalog, not keyword matching.
 NON_THEME_LABELS = frozenset({'陆股通活跃', '基金重仓', 'MSCI中国', '融资融券', '大盘', '中盘',
-                              '小盘', 'QFII持股', '社保重仓', '超大盘', '沪股通', '深股通'})
+                              '小盘', 'QFII持股', '社保重仓', '超大盘', '沪股通', '深股通',
+                              '昨日涨停', '证金汇金', '预盈预增', '低价'})
 
 
 def _day(day):
@@ -239,6 +240,13 @@ def _strength(stocks):
                 '仅描述本归档样本的封板梯队，不代表题材全部成分走势或买入建议'])
 
 
+def _anchor(stock):
+    """Theme cards need a stock reference, not a duplicate of every membership."""
+    return {key: stock[key] for key in ('secid', 'symbol', 'code', 'name', 'xueqiu_url',
+            'streak', 'source_streak', 'verified_streak', 'streak_method',
+            'seal_amount_yuan', 'seal_amount_observed_at')}
+
+
 def _aggregate(result, sealed, touched, membership, previous):
     ladders, themes = defaultdict(list), {}
     for stock in sealed:
@@ -263,11 +271,11 @@ def _aggregate(result, sealed, touched, membership, previous):
                     relay=sum(s['streak'] is not None and s['streak'] >= 2 for s in rows),
                     unknown_streak=sum(s['streak'] is None for s in rows),
                     highest_board=max((s['streak'] for s in rows if s['streak'] is not None), default=None),
-                    anchors=sorted(rows, key=lambda s: (-(s['streak'] or 0), s['code']))[:3],
+                    anchors=[_anchor(s) for s in sorted(rows, key=lambda s: (-(s['streak'] or 0), s['code']))[:3]],
                     seal_amount_yuan=known_amount if len(known) == len(rows) else None,
                     seal_amount_known_yuan=known_amount, seal_amount_known_count=len(known),
                     seal_amount_missing_count=len(rows)-len(known),
-                    highest_seal_anchor=sorted(known, key=lambda s: (-s['seal_amount_yuan'], s['code']))[0] if known else None,
+                    highest_seal_anchor=_anchor(sorted(known, key=lambda s: (-s['seal_amount_yuan'], s['code']))[0]) if known else None,
                     strength=_strength(rows), previous=None)
         if previous and previous['status'] == 'verified':
             key = item['key']

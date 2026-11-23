@@ -127,6 +127,7 @@ export interface LimitBoardData {
     expected: number | null;
     observed: number;
     permission_excluded: number;
+    unsupported_excluded: number;
     eligible: number;
     classified: number;
     unknown: number;

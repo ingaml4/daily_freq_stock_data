@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { NAlert, NButton, NDataTable, NSelect, NTag, type DataTableColumns } from "naive-ui";
-import { getJson, type LimitBoardData, type LimitBoardSource, type LimitBoardStock } from "../api";
+import { NAlert, NButton, NButtonGroup, NDataTable, NSelect, NTag, type DataTableColumns } from "naive-ui";
+import { getJson, type LimitBoardData, type LimitBoardSource, type LimitBoardStock, type LimitBoardTheme } from "../api";
 import PageState from "../components/PageState.vue";
 import { localTime, message, number, numeric, stockLink } from "../components/presentation";
 
@@ -12,6 +12,7 @@ const data = ref<LimitBoardData | null>(null);
 const loading = ref(true);
 const error = ref("");
 const allThemes = ref(false);
+const rankingMode = ref<"sealed" | "relay">("sealed");
 let controller: AbortController | undefined;
 const requestedDate = computed(() => typeof route.query.date === "string" ? route.query.date : undefined);
 const selectedDate = computed(() => requestedDate.value || data.value?.date || null);
@@ -21,12 +22,16 @@ const dates = computed(() => [...new Set([
 ])].sort().reverse().map(date => ({ label: date, value: date })));
 const sourceUrl = computed(() => `/api/limit-board${selectedDate.value ? `?date=${encodeURIComponent(selectedDate.value)}` : ""}`);
 const highest = computed(() => Math.max(0, ...(data.value?.ladders || []).map(row => row.height)));
-const topTheme = computed(() => data.value?.themes[0]);
-const displayedThemes = computed(() => allThemes.value ? data.value?.themes || [] : (data.value?.themes || []).slice(0, 10));
+const rankingLabel = computed(() => rankingMode.value === "relay" ? "二板及以上" : "全部封板");
+function rankingCount(theme: LimitBoardTheme) { return rankingMode.value === "relay" ? theme.relay : theme.count; }
+const rankedThemes = computed(() => (data.value?.themes || []).filter(theme => rankingCount(theme) > 0).slice().sort((a, b) =>
+  rankingCount(b) - rankingCount(a) || b.count - a.count || (b.highest_board || 0) - (a.highest_board || 0) || a.key.localeCompare(b.key)));
+const topTheme = computed(() => rankedThemes.value[0]);
+const displayedThemes = computed(() => allThemes.value ? rankedThemes.value : rankedThemes.value.slice(0, 10));
 const touchEvidence = computed(() => data.value?.coverage?.source === "eastmoney.push2ex"
   ? "来源为同日收盘后的东财炸板池，已核对日期与名单完整性；不能据此推断全部盘中封板次数或开板过程。"
   : "按已核验日线最高价与收盘价区分，不能据此推断盘中封板次数或开板过程。");
-const leadingThemes = computed(() => (data.value?.themes || []).filter(theme => theme.count === topTheme.value?.count));
+const leadingThemes = computed(() => topTheme.value ? rankedThemes.value.filter(theme => rankingCount(theme) === rankingCount(topTheme.value!)) : []);
 const leadingThemeLabel = computed(() => {
   const names = leadingThemes.value.slice(0, 3).map(theme => theme.name).join(" / ");
   return names ? names + (leadingThemes.value.length > 3 ? ` 等 ${leadingThemes.value.length} 个题材` : "") : "暂无归因";
@@ -137,6 +142,7 @@ const columns: DataTableColumns<LimitBoardStock> = [
   },
 ];
 watch(requestedDate, load, { immediate: true });
+watch(rankingMode, () => { allThemes.value = false; });
 onBeforeUnmount(() => controller?.abort());
 </script>
 
@@ -175,6 +181,7 @@ onBeforeUnmount(() => controller?.abort());
         <dl class="coverage-grid tabular">
           <div><dt>原始已观察 / 应覆盖</dt><dd>{{ data.coverage.observed }} / {{ data.coverage.expected ?? "未知" }}</dd></div>
           <div><dt>权限排除</dt><dd>{{ data.coverage.permission_excluded }} 只</dd></div>
+          <div><dt>未支持范围排除</dt><dd>{{ data.coverage.unsupported_excluded ?? "未知" }} 只</dd></div>
           <div><dt>个人范围</dt><dd>{{ data.coverage.eligible }} 只</dd></div>
           <div><dt>封板状态已判定 / 未知</dt><dd>{{ data.coverage.classified }} / {{ data.coverage.unknown }}</dd></div>
         </dl>
@@ -186,22 +193,26 @@ onBeforeUnmount(() => controller?.abort());
         <div class="board-metrics section">
           <div class="panel board-metric"><span>已确认收盘封板</span><strong>{{ data.counts.sealed }}<small>只</small></strong><p>其中 {{ data.counts.unknown_streak }} 只连续板数未知</p></div>
           <div class="panel board-metric"><span>最高已知连板</span><strong>{{ highest || "—" }}<small>板</small></strong><p>来源连板数与本地复核逐股标注</p></div>
-          <div class="panel board-metric"><span>封板最多的题材{{ leadingThemes.length > 1 ? "（并列）" : "" }}</span><strong class="theme-metric">{{ leadingThemeLabel }}</strong><p>{{ topTheme ? `各 ${topTheme.count} 只封板` : "等待可信概念成分" }} · {{ data.counts.unattributed }} 只未归因</p></div>
+          <div class="panel board-metric"><span>{{ rankingLabel }}最多的题材{{ leadingThemes.length > 1 ? "（并列）" : "" }}</span><strong class="theme-metric">{{ leadingThemeLabel }}</strong><p>{{ topTheme ? `各 ${rankingCount(topTheme)} 只 · ${rankingLabel}` : `暂无${rankingLabel}题材` }} · 封板名单 {{ data.counts.unattributed }} 只未归因</p></div>
         </div>
 
         <section class="section" aria-labelledby="themes-heading">
           <div class="section-heading board-heading"><h2 id="themes-heading">题材强度</h2><span class="data-note">同一股票同一题材只计一次；多题材合计可大于股票数</span></div>
-          <p v-if="data.themes.length" class="data-note">共 {{ data.themes.length }} 个封板题材 · 当前显示{{ allThemes ? "全部" : `前 ${displayedThemes.length} 项` }}</p>
-          <div v-if="data.themes.length" class="theme-grid">
+          <n-button-group aria-label="题材排行口径">
+            <n-button size="small" :type="rankingMode === 'sealed' ? 'primary' : 'default'" :aria-pressed="rankingMode === 'sealed'" @click="rankingMode = 'sealed'">全部封板</n-button>
+            <n-button size="small" :type="rankingMode === 'relay' ? 'primary' : 'default'" :aria-pressed="rankingMode === 'relay'" @click="rankingMode = 'relay'">二板及以上</n-button>
+          </n-button-group>
+          <p class="data-note">按{{ rankingLabel }}家数降序 · 共 {{ rankedThemes.length }} 个题材 · 当前显示{{ allThemes ? "全部" : `前 ${displayedThemes.length} 项` }}</p>
+          <div v-if="rankedThemes.length" class="theme-grid">
             <article v-for="(theme, index) in displayedThemes" :key="theme.key" class="panel theme-card">
-              <div class="board-heading"><span class="theme-rank tabular">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ theme.name }}</h3><strong class="theme-count tabular">{{ theme.count }} <small>只封板</small></strong></div>
+              <div class="board-heading"><span class="theme-rank tabular">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ theme.name }}</h3><strong class="theme-count tabular">{{ rankingCount(theme) }} <small>只{{ rankingMode === 'relay' ? '二板以上' : '封板' }}</small></strong></div>
               <n-tag size="small" :bordered="false" :type="theme.strength.kind === 'relay_resonance' ? 'info' : 'default'">{{ theme.strength.label }}</n-tag>
               <dl class="theme-stats tabular">
                 <div><dt>首板</dt><dd>{{ theme.first_board }}</dd></div><div><dt>二板以上</dt><dd>{{ theme.relay }}</dd></div>
                 <div><dt>最高板</dt><dd>{{ theme.highest_board ?? "—" }}</dd></div><div><dt>板数未知</dt><dd>{{ theme.unknown_streak }}</dd></div>
               </dl>
               <p class="seal-total tabular">
-                收盘后快照封单额 · {{ theme.seal_amount_missing_count ? "已知部分" : "合计" }} {{ sealAmount(theme.seal_amount_known_yuan) }}
+                全部封板的收盘后快照封单额 · {{ theme.seal_amount_missing_count ? "已知部分" : "合计" }} {{ sealAmount(theme.seal_amount_known_yuan) }}
               </p>
               <p class="data-note">金额已知 {{ theme.seal_amount_known_count ?? 0 }} 只 · 缺失 {{ theme.seal_amount_missing_count ?? theme.count }} 只</p>
               <p v-for="evidence in theme.strength.evidence" :key="evidence" class="strength-evidence">{{ evidence }}</p>
@@ -211,9 +222,9 @@ onBeforeUnmount(() => controller?.abort());
               <p class="data-note theme-origin">成分依据 {{ sourceLabel(theme.sources) }}</p>
             </article>
           </div>
-          <p v-else class="panel board-empty">暂无可归因的封板题材。已确认的股票仍保留在下方名单中。</p>
-          <n-button v-if="data.themes.length > 10" class="theme-toggle" secondary :aria-expanded="allThemes" @click="allThemes = !allThemes">
-            {{ allThemes ? "收起至前 10 项" : `展开全部 ${data.themes.length} 个题材` }}
+          <p v-else class="panel board-empty">当前口径暂无可归因题材。已确认的股票仍保留在下方完整名单中。</p>
+          <n-button v-if="rankedThemes.length > 10" class="theme-toggle" secondary :aria-expanded="allThemes" @click="allThemes = !allThemes">
+            {{ allThemes ? "收起至前 10 项" : `展开全部 ${rankedThemes.length} 个题材` }}
           </n-button>
         </section>
 
@@ -267,6 +278,7 @@ onBeforeUnmount(() => controller?.abort());
 .board-coverage { padding: 20px 24px; }
 .board-coverage p { margin: 8px 0 0; }
 .coverage-grid, .theme-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 18px 0; }
+.coverage-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 dt { color: var(--color-text-muted); font-size: 12px; }
 dd { margin: 4px 0 0; font-size: 18px; font-weight: 600; }
 .board-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }

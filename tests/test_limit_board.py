@@ -256,8 +256,9 @@ def test_market_attributes_excluded_exactly_but_business_concepts_preserved(mark
     assert market.conn.execute('SELECT COUNT(*) FROM symbol_tags').fetchone()[0] == len(NON_THEME_LABELS)+3
 
 
-def test_attributes_only_do_not_hide_unattributed_count(market):
-    tag(market, '1.600001', 'chgn', 'fund', '基金重仓')
+@pytest.mark.parametrize('attribute', ['基金重仓', '昨日涨停', '证金汇金', '预盈预增', '低价'])
+def test_attributes_only_do_not_hide_unattributed_count(market, attribute):
+    tag(market, '1.600001', 'chgn', 'attribute', attribute)
     source(market, DAY, [dict(c='600001', n='甲', p=11000, lbc=1)])
     out = report(market, DAY)
     assert out['themes'] == [] and out['counts']['unattributed'] == 1
@@ -273,3 +274,27 @@ def test_seal_amount_uses_pool_response_time_over_collection_start(market):
     assert out['ladders'][0]['stocks'][0]['seal_amount_observed_at'] == stamp
     assert out['coverage']['observed_at'] == stamp
     assert out['coverage']['source_details']['pools']['sealed']['received_at'] == stamp
+
+
+def test_theme_anchor_references_do_not_repeat_stock_memberships(market):
+    # Real catalog shape: each stock belongs to many concepts plus market attributes.
+    for sid in ('1.600001', '0.000001'):
+        for index in range(35):
+            tag(market, sid, 'chgn', f'concept{index}', f'业务概念{index}')
+        tag(market, sid, 'chgn', 'small', '小盘')
+        tag(market, sid, 'chgn', 'fund', '基金重仓')
+    source(market, DAY, [dict(c='600001', n='甲', p=11000, lbc=2, fund=500),
+                        dict(c='000001', n='乙', p=11000, lbc=1, fund=1000)])
+    out = materialize(market, DAY)
+    stocks = {s['secid']: s for ladder in out['ladders'] for s in ladder['stocks']}
+    assert all(len(s['themes']) == 35 and len(s['non_theme_attributes']) == 2 for s in stocks.values())
+    expected = {'secid', 'symbol', 'code', 'name', 'xueqiu_url', 'streak', 'source_streak',
+                'verified_streak', 'streak_method', 'seal_amount_yuan', 'seal_amount_observed_at'}
+    for theme in out['themes']:
+        for anchor in theme['anchors'] + [theme['highest_seal_anchor']]:
+            assert set(anchor) == expected
+            assert anchor == {key: stocks[anchor['secid']][key] for key in expected}
+    # Exercise the published JSON, not only Python object references.
+    saved = published_report(market, DAY)
+    assert all('themes' not in a and 'non_theme_attributes' not in a for t in saved['themes']
+               for a in t['anchors'] + [t['highest_seal_anchor']])

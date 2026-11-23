@@ -33,10 +33,18 @@ python3 -m emscan.limit_board_source --date 2026-11-23
 
 “收盘后快照封单额”逐股读取同一封板响应的 `fund`，保存为 `seal_amount_yuan`，有限且非负才使用，缺失保留 null；`seal_amount_observed_at` 为实际观察时间。它是涨停价买单队列金额，不是全天成交额，不推定精确 15:00 时点，也不能用它证明队列持续稳定。题材 `seal_amount_yuan` 只有全部已知才是完整合计；`seal_amount_known_yuan`、`seal_amount_known_count`、`seal_amount_missing_count` 表达已知部分，`highest_seal_anchor` 为已知封单额最高股票。金额只是补充依据，不替代首板与接力结构。
 
-市场属性“小盘、中盘、大盘、超大盘、融资融券、基金重仓、QFII持股、社保重仓、陆股通活跃、MSCI中国、沪股通、深股通”不计入题材排行，原始归属及来源保留在逐股 `non_theme_attributes`，`mappings` 记录实际排除标签。“融资租赁”等业务题材不因包含融资二字被排除。
+市场属性“小盘、中盘、大盘、超大盘、融资融券、基金重仓、QFII持股、社保重仓、陆股通活跃、MSCI中国、沪股通、深股通、昨日涨停、证金汇金、预盈预增、低价”不计入题材排行，原始归属及来源保留在逐股 `non_theme_attributes`，`mappings` 记录实际排除标签。“融资租赁”等业务题材不因包含融资二字被排除。页面可按全部封板或二板及以上排序，封单金额仍注明是全部封板的合计。
 
 关键字段：`date`、`generated_at`、`status`、`publication_ready`、`coverage`、`counts`、`ladders`、`unknown_streak`、`touched_not_sealed`、`themes`、`previous`、`mappings`、`gaps`、`notes`。
 
 `ladders` 从 1 到最高板保留空档，每项 `{height,count,stocks}`。股票有 `{secid,symbol,code,name,xueqiu_url,themes,streak,source_streak,verified_streak,streak_method,reason}`。`themes` 按封板数量排序，每项含 `{name,count,first_board,relay,unknown_streak,highest_board,anchors,strength,sources,previous}`。概念来源保存类别、节点代码、源名称和观察日期。读取统计前先核对 `date`、`publication_ready` 与 `coverage.market_scope`；`broken_pool_verified=false` 表示触板证据不足，不能把空列表当作零炸板。`previous.status != verified` 时不报告晋级/掉队数。
 
 验证：`pytest tests/test_limit_board.py tests/test_limit_board_source.py tests/test_web.py`，以及 `pnpm --dir frontend build`。测试包括周末连续、缺历史、空梯队、权限排除、20% 制度、ST 未知、来源日期/SHA/总数/重复校验、两池冲突、概念去重、上日对比、源冻结和失败重试、HTTP 认证与显式日期。
+
+## 2026-11-23 真实收盘验收
+
+同日东财封板原池 146，个人权限排除 SH688 共 8，另有未支持市场 1，个人名单 137：首板 121、二板 13、三板 1、四板 0、五板 2。触板未封原池 24，个人范围 22。概念采用已完整取得的 698 个热门概念节点（79,661 条归属）；普通概念目录有 35 节点 HTTP 4xx，未冒充完整发布。
+
+机器人概念 57 只（首板 54、二板以上 3，最高三板），封单已知合计 3,837,430,230 元。真视通、盛剑科技源连板均为五板，封单额分别 46,752,912、32,572,147 元；中京电子三板、102,269,830 元。金额源响应收到时间为 17:06:04.958945 +08:00。
+
+该日返回 `publication_ready=true`，但 `status=degraded`、`coverage.complete=false`，因为来源包含未支持市场且不声称全 A 股覆盖。没有可信 11/20 原档，不计算晋级和掉队；请求 11/20 返回 waiting，不返回 11/23 结果。连板数采用来源报告，本地缺历史时 `verified_streak=null`。
