@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { NAlert, NButton, NButtonGroup, NDataTable, NSelect, NTag, type DataTableColumns } from "naive-ui";
+import { NAlert, NButton, NButtonGroup, NDataTable, NPagination, NSelect, NTag, type DataTableColumns } from "naive-ui";
 import { getJson, type LimitBoardData, type LimitBoardSource, type LimitBoardStock, type LimitBoardTheme } from "../api";
 import PageState from "../components/PageState.vue";
 import { localTime, message, number, numeric, stockLink } from "../components/presentation";
@@ -12,7 +12,9 @@ const router = useRouter();
 const data = ref<LimitBoardData | null>(null);
 const loading = ref(true);
 const error = ref("");
-const allThemes = ref(false);
+const themePage = ref(1);
+const themePageSize = 4;
+const stockPagination = { pageSize: 10, pageSlot: 5 };
 const rankingMode = ref<"sealed" | "relay">("sealed");
 const amountSorted = ref<Record<number, boolean>>({});
 let controller: AbortController | undefined;
@@ -29,7 +31,8 @@ function rankingCount(theme: LimitBoardTheme) { return rankingMode.value === "re
 const rankedThemes = computed(() => (data.value?.themes || []).filter(theme => rankingCount(theme) > 0).slice().sort((a, b) =>
   rankingCount(b) - rankingCount(a) || b.count - a.count || (b.highest_board || 0) - (a.highest_board || 0) || a.key.localeCompare(b.key)));
 const topTheme = computed(() => rankedThemes.value[0]);
-const displayedThemes = computed(() => allThemes.value ? rankedThemes.value : rankedThemes.value.slice(0, 10));
+const themePageOffset = computed(() => (themePage.value - 1) * themePageSize);
+const displayedThemes = computed(() => rankedThemes.value.slice(themePageOffset.value, themePageOffset.value + themePageSize));
 const touchEvidence = computed(() => data.value?.coverage?.source === "eastmoney.push2ex"
   ? "来源为同日收盘后的东财炸板池，已核对日期与名单完整性；不能据此推断全部盘中封板次数或开板过程。"
   : "按已核验日线最高价与收盘价区分，不能据此推断盘中封板次数或开板过程。");
@@ -120,7 +123,7 @@ async function load() {
     const result = await getJson<LimitBoardData>("/api/limit-board", { date: requestedDate.value }, current.signal);
     if (!current.signal.aborted) {
       data.value = result;
-      allThemes.value = false;
+      themePage.value = 1;
       if (!requestedDate.value && result.date) {
         await router.replace({ path: route.path, query: { ...route.query, date: result.date } });
       }
@@ -175,7 +178,7 @@ watch(requestedDate, date => {
   }
   void load();
 }, { immediate: true });
-watch(rankingMode, () => { allThemes.value = false; });
+watch(rankingMode, () => { themePage.value = 1; });
 onBeforeUnmount(() => controller?.abort());
 </script>
 
@@ -237,10 +240,10 @@ onBeforeUnmount(() => controller?.abort());
             <n-button size="small" :type="rankingMode === 'sealed' ? 'primary' : 'default'" :aria-pressed="rankingMode === 'sealed'" @click="rankingMode = 'sealed'">全部封板</n-button>
             <n-button size="small" :type="rankingMode === 'relay' ? 'primary' : 'default'" :aria-pressed="rankingMode === 'relay'" @click="rankingMode = 'relay'">二板及以上</n-button>
           </n-button-group>
-          <p class="data-note">按{{ rankingLabel }}家数降序 · 共 {{ rankedThemes.length }} 个题材 · 当前显示{{ allThemes ? "全部" : `前 ${displayedThemes.length} 项` }}</p>
+          <p class="data-note">按{{ rankingLabel }}家数降序 · 共 {{ rankedThemes.length }} 个题材</p>
           <div v-if="rankedThemes.length" class="theme-grid">
             <article v-for="(theme, index) in displayedThemes" :key="theme.key" class="panel theme-card">
-              <div class="board-heading"><span class="theme-rank tabular">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ theme.name }}</h3><strong class="theme-count tabular">{{ rankingCount(theme) }} <small>只{{ rankingMode === 'relay' ? '二板以上' : '封板' }}</small></strong></div>
+              <div class="board-heading"><span class="theme-rank tabular">{{ String(themePageOffset + index + 1).padStart(2, '0') }}</span><h3>{{ theme.name }}</h3><strong class="theme-count tabular">{{ rankingCount(theme) }} <small>只{{ rankingMode === 'relay' ? '二板以上' : '封板' }}</small></strong></div>
               <n-tag size="small" :bordered="false" :type="theme.strength.kind === 'relay_resonance' ? 'info' : 'default'">{{ theme.strength.label }}</n-tag>
               <dl class="theme-stats tabular">
                 <div><dt>首板</dt><dd>{{ theme.first_board }}</dd></div><div><dt>二板以上</dt><dd>{{ theme.relay }}</dd></div>
@@ -258,9 +261,9 @@ onBeforeUnmount(() => controller?.abort());
             </article>
           </div>
           <p v-else class="panel board-empty">当前口径暂无可归因题材。已确认股票可在<router-link :to="sectionLink('ladders')">收盘封板梯队</router-link>查看。</p>
-          <n-button v-if="rankedThemes.length > 10" class="theme-toggle" secondary :aria-expanded="allThemes" @click="allThemes = !allThemes">
-            {{ allThemes ? "收起至前 10 项" : `展开全部 ${rankedThemes.length} 个题材` }}
-          </n-button>
+          <nav v-if="rankedThemes.length > themePageSize" class="theme-pagination" aria-label="题材排行分页">
+            <n-pagination v-model:page="themePage" :page-size="themePageSize" :item-count="rankedThemes.length" :page-slot="5" />
+          </nav>
         </section>
 
         <section v-if="props.section === 'ladders'" class="section" aria-label="完整封板名单">
@@ -270,13 +273,15 @@ onBeforeUnmount(() => controller?.abort());
               <n-button v-if="ladder.stocks.length > 1" size="small" :secondary="!amountSorted[ladder.height]" :type="amountSorted[ladder.height] ? 'primary' : 'default'" :aria-pressed="!!amountSorted[ladder.height]" @click="amountSorted[ladder.height] = !amountSorted[ladder.height]">本梯队封单额从高到低</n-button>
               <span v-if="amountSorted[ladder.height]" class="data-note">缺数排最后</span>
             </div>
-            <n-data-table v-if="ladder.stocks.length" :columns="columns" :data="ladderStocks(ladder.height, ladder.stocks)" :row-key="row => row.secid" :bordered="false" :scroll-x="760" size="small" />
+            <n-data-table v-if="ladder.stocks.length" :key="amountSorted[ladder.height] ? 'amount' : 'archive'"
+              :columns="columns" :data="ladderStocks(ladder.height, ladder.stocks)" :row-key="row => row.secid"
+              :bordered="false" :scroll-x="760" :pagination="stockPagination" size="small" />
             <p v-else class="empty-ladder data-note">当日没有 {{ ladder.height }} 板股票。</p>
           </article>
           <p v-if="!data.ladders.length" class="panel board-empty">当前样本没有可确认连续板数的收盘封板股票。</p>
           <article v-if="data.unknown_streak.length" class="panel ladder-panel">
             <div class="ladder-heading"><h3>封板已确认 · 连续板数未知</h3><span>{{ data.unknown_streak.length }} 只</span></div>
-            <n-data-table :columns="columns" :data="data.unknown_streak" :row-key="row => row.secid" :bordered="false" :scroll-x="760" size="small" />
+            <n-data-table :columns="columns" :data="data.unknown_streak" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="stockPagination" size="small" />
           </article>
         </section>
 
@@ -285,18 +290,18 @@ onBeforeUnmount(() => controller?.abort());
           <details v-if="data.coverage?.broken_pool_verified">
             <summary>盘中触板、收盘未封 · {{ data.counts.touched_not_sealed }} 只</summary>
             <p class="data-note">{{ touchEvidence }}</p>
-            <n-data-table :columns="columns" :data="data.touched_not_sealed" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="{ pageSize: 20 }" size="small" />
+            <n-data-table :columns="columns" :data="data.touched_not_sealed" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="stockPagination" size="small" />
           </details>
           <p v-else class="data-note">触板未封证据待补充，暂无可核验的家数。</p>
           <details v-if="data.unknown.length">
             <summary>封板状态未判定 · {{ data.unknown.length }} 只</summary>
             <p class="data-note">交易制度、价格或历史依据不足的证券保留为未知。</p>
-            <n-data-table :columns="columns" :data="data.unknown" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="{ pageSize: 20 }" size="small" />
+            <n-data-table :columns="columns" :data="data.unknown" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="stockPagination" size="small" />
           </details>
           <details v-if="data.previous?.status === 'verified'">
             <summary>较 {{ data.previous.date }} · 晋级 {{ data.previous.promoted.length }} 只 · 掉队 {{ data.previous.dropped.length }} 只</summary>
-            <h3>晋级</h3><n-data-table :columns="columns" :data="data.previous.promoted" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="{ pageSize: 20 }" size="small" />
-            <h3>掉队</h3><n-data-table :columns="columns" :data="data.previous.dropped" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="{ pageSize: 20 }" size="small" />
+            <h3>晋级</h3><n-data-table :columns="columns" :data="data.previous.promoted" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="stockPagination" size="small" />
+            <h3>掉队</h3><n-data-table :columns="columns" :data="data.previous.dropped" :row-key="row => row.secid" :bordered="false" :scroll-x="760" :pagination="stockPagination" size="small" />
           </details>
           <p v-else class="data-note">上日名单或对照覆盖不足，暂不计算晋级与掉队。{{ reasonNames[data.previous?.reason || ""] || data.previous?.reason || "" }}</p>
         </section>
@@ -327,7 +332,7 @@ dd { margin: 4px 0 0; font-size: 18px; font-weight: 600; }
 .board-metric .theme-metric { font-size: 22px; min-height: 45px; display: flex; align-items: center; }
 .board-metric p { margin: 6px 0 0; }
 .theme-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.theme-toggle { margin-top: 14px; }
+.theme-pagination { display: flex; justify-content: center; margin-top: 14px; }
 .theme-card { padding: 22px 24px; }
 .theme-card > .board-heading { margin-bottom: 12px; }
 .theme-rank { color: var(--color-text-muted); font-size: 12px; }
