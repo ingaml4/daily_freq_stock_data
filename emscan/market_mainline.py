@@ -6,6 +6,7 @@ from math import isfinite
 from statistics import median
 
 from .readiness import _bars
+from .runtime_metrics import measured
 from .tzutil import now, parse_stamp
 
 VERSION = "1.0"
@@ -361,6 +362,35 @@ def _previous(lines, previous_groups, current_groups, current_metrics, day):
     return result
 
 
+def published_report(store, day=None):
+    """Serve saved evidence without recalculating market-wide groups on HTTP reads."""
+    if day is not None and date.fromisoformat(day).isoformat() != day:
+        raise ValueError("date must be YYYY-MM-DD")
+    dates = [r[0] for r in store.conn.execute(
+        "SELECT date FROM trading_days ORDER BY date DESC LIMIT 250")]
+    day = day or (dates[0] if dates else None)
+    row = store.conn.execute(
+        "SELECT generated_at,payload FROM market_mainline_reports WHERE date=?", (day,)
+    ).fetchone()
+    if row:
+        try:
+            saved = json.loads(row["payload"])
+            if (saved.get("schema_version") == VERSION and saved.get("date") == day
+                    and saved.get("publication_ready") is True):
+                return {**saved, "dates": dates,
+                        "publication": {"state": "archived", "generated_at": row["generated_at"]}}
+        except (ValueError, TypeError, AttributeError):
+            pass
+    previous = store.conn.execute(
+        "SELECT MAX(date) FROM market_mainline_reports WHERE date<?", (day,)
+    ).fetchone()[0]
+    return {"schema_version": VERSION, "date": day, "dates": dates, "status": "waiting",
+            "publication_ready": False, "market": None, "coverage": None, "mappings": {},
+            "benchmark": None, "mainlines": [], "observations": [], "previous": None,
+            "gaps": ["awaiting_published_archive"], "latest_available_date": previous,
+            "publication": {"state": "waiting", "generated_at": None}}
+
+
 def report(store, day=None, *, use_archive=True):
     if day is not None and date.fromisoformat(day).isoformat() != day:
         raise ValueError("date must be YYYY-MM-DD")
@@ -372,6 +402,7 @@ def report(store, day=None, *, use_archive=True):
         conn.execute("RELEASE mainline_read")
 
 
+@measured("publish_mainline")
 def materialize(store, day):
     """Save a completed day's evidence for later read-only history queries."""
     result = report(store, day, use_archive=False)

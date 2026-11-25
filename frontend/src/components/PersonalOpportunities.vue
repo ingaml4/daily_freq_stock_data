@@ -19,7 +19,8 @@ type Payload = {
   date: string; status: string; candidates: Candidate[];
   coverage: { valid_current_bars: number; turnover_unknown: number; history_session_count: number; market: { observed_at: string | null; expected: number | null; missing: number | null; ready: boolean } | null };
   mainline: { publication_ready: boolean; previous_date: string | null; previous_publication_ready: boolean; gaps: string[]; mappings: Record<string, Mapping> };
-  limitations: string[]; generated_at?: string; code_version?: string;
+  limitations: string[]; generated_at?: string | null; code_version?: string | null;
+  latest_available_date?: string | null;
   provenance?: { mode: string; description: string };
 };
 const props = defineProps<{ date?: string }>();
@@ -40,6 +41,7 @@ const gapText: Record<string, string> = {
   no_trading_day_data: "暂无交易日数据", no_requested_trading_day: "该日无交易日记录",
   price_or_amount_coverage_incomplete: "价格或成交额覆盖不足", recent_sessions_incomplete: "近期行情不完整",
   market_coverage_incomplete: "行情覆盖未核验",
+  awaiting_published_archive: "等待该日归档发布",
 };
 const grouped = computed(() => modes.map(mode => ({ ...mode,
   candidates: (data.value?.candidates || []).filter(candidate => candidate.modes.some(item => item.id === mode.id)),
@@ -81,9 +83,10 @@ onBeforeUnmount(() => controller?.abort());
     </div>
     <page-state :loading="loading" :error="error" @retry="load">
       <template v-if="data">
-        <p v-if="data.provenance" class="data-note">{{ data.provenance.mode === 'archived' ? '已保存归档' : '当前数据重算' }} · 生成于 {{ data.generated_at || '未知' }}。{{ data.provenance.description }}</p>
+        <p v-if="data.provenance" class="data-note">{{ data.provenance.mode === 'archived' ? '已保存归档' : data.provenance.mode === 'unavailable' ? '等待发布' : '当前数据重算' }}<template v-if="data.generated_at"> · 生成于 {{ data.generated_at }}</template>。{{ data.provenance.description }}</p>
+        <p v-if="data.latest_available_date" class="data-note">最近已发布：<router-link :to="{ path: '/summary', query: { date: data.latest_available_date } }">{{ data.latest_available_date }}</router-link></p>
         <p class="intro">三种模式并列观察，以下是未经回测的准备清单，需继续验证，不能直接作为买入依据。</p>
-        <div class="coverage data-note">
+        <div v-if="data.provenance?.mode !== 'unavailable'" class="coverage data-note">
           <span>当日有效行情 {{ data.coverage.valid_current_bars }} 只</span>
           <span>换手率未知 {{ data.coverage.turnover_unknown }} 只</span>
           <span>行情覆盖{{ data.coverage.market?.ready ? "已核验" : "待核验" }}</span>
@@ -91,7 +94,7 @@ onBeforeUnmount(() => controller?.abort());
         </div>
         <p v-if="!data.mainline.publication_ready" class="data-note">当日主线尚未确认；涉及主线的判断以可核验的当日或前一交易日资料为准。</p>
         <p v-if="data.mainline.gaps.length" class="data-note">数据待核：{{ data.mainline.gaps.map(gap => gapText[gap] || "其他数据缺口待核").join("；") }}</p>
-        <p v-if="data.status === 'waiting'" class="empty">该日期暂无可用行情，等待数据更新。</p>
+        <p v-if="data.status === 'waiting'" class="empty">{{ data.provenance?.mode === 'unavailable' ? '该日期的机会归档尚未发布。' : '该日期暂无可用行情，等待数据更新。' }}</p>
         <template v-else>
           <div v-for="group in grouped" :key="group.id" class="mode-group">
             <div class="heading">

@@ -59,6 +59,7 @@ DEFAULTS: Dict[str, Any] = {
         "history_years": 3,
         # 单次运行最多处理多少只股票（0=不限）。限流小或想快速收敛时可设 800
         "max_symbols_per_run": 0,
+        "history_refresh_limit": 24,
     },
     "scan": {
         "windows": [5, 10, 20, 60],
@@ -335,6 +336,14 @@ class Config:
         env_store = os.environ.get("EMSCAN_STORE_PATH")
         if env_store:
             data["store"]["path"] = env_store
+        for env_key, section, key in (
+            ("EMSCAN_MAIRUI_WORKERS", "mairui", "workers"),
+            ("EMSCAN_BACKFILL_BATCH", "mairui", "backfill_batch"),
+            ("EMSCAN_HISTORY_REFRESH_LIMIT", "sync", "history_refresh_limit"),
+        ):
+            value = os.environ.get(env_key)
+            if value not in (None, ""):
+                data[section][key] = int(value)
         # 证书（licence）优先读环境变量：避免把证书写进仓库/镜像
         env_licence = os.environ.get("MAIRUI_LICENCE") or os.environ.get("EMSCAN_LICENCE")
         if env_licence:

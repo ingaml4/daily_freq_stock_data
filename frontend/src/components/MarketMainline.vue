@@ -58,6 +58,7 @@ type MarketData = {
   observations: { key: string; name: string; status: string }[];
   previous: { date: string; status: string; items: { key: string; name: string; status: string }[] } | null;
   gaps: string[];
+  latest_available_date?: string | null;
 };
 
 const props = defineProps<{ date?: string }>();
@@ -67,6 +68,7 @@ const loading = ref(true);
 const error = ref("");
 let controller: AbortController | undefined;
 const gaps: Record<string, string> = {
+  awaiting_published_archive: "等待该日主线归档发布。",
   concept_membership_unavailable: "概念成分未入库，当前仅评估有成分依据的分组。",
   industry_membership_unavailable: "该日缺少可用的申万行业成分。",
   missing_or_invalid_quotes: "同日行情仍有未确认证券。",
@@ -124,6 +126,7 @@ onBeforeUnmount(() => controller?.abort());
     </div>
     <page-state :loading="loading" :error="error" @retry="load">
       <template v-if="data">
+        <p v-if="data.latest_available_date" class="data-note">最近已发布：<router-link :to="{ path: '/summary', query: { date: data.latest_available_date } }">{{ data.latest_available_date }}</router-link></p>
         <div class="mainline-meta data-note">
           <span v-if="data.market">
             {{ data.market.active_bars }} 只有成交 · {{ data.market.no_trade }} 只无成交

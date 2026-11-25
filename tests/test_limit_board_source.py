@@ -1,11 +1,14 @@
 import io
 import json
+import sys
 from datetime import datetime
 
 import pytest
 import requests
 
-from emscan.limit_board_source import collect, payload_sha, validate_pool
+from emscan.config import Config
+from emscan.limit_board_source import collect, main, payload_sha, validate_pool
+from emscan.request_cache import daily_lock
 from emscan.store import Store
 from emscan.web import serve
 
@@ -61,6 +64,17 @@ def test_reject_incomplete_duplicate_or_wrong_day_pools():
     for row in bad:
         with pytest.raises(ValueError):
             validate_pool(row, DAY)
+
+
+def test_close_collector_shares_daily_job_lock(tmp_path, monkeypatch, capsys):
+    path = tmp_path / 'market.sqlite'
+    monkeypatch.setattr(Config, 'load', lambda: Config({'store': {'path': str(path)}}, tmp_path))
+    monkeypatch.setattr(sys, 'argv', ['limit_board_source', '--date', DAY, '--collect', '--refresh-themes'])
+    with daily_lock(path) as acquired:
+        assert acquired
+        main()
+    assert json.loads(capsys.readouterr().out)['status'] == 'busy'
+    assert not path.exists()
 
 
 def test_http_requires_auth_and_reads_only_archive(tmp_path):

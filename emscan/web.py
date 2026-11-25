@@ -2235,7 +2235,7 @@ def make_handler(
 
             if path in ("/api/personal-opportunities", "/api/data-quality"):
                 from .data_quality import turnover_quality
-                from .opportunity_archive import report as opportunity_report
+                from .opportunity_archive import published_report as opportunity_report
 
                 query = parse_qs(parsed.query, keep_blank_values=True)
                 dates = query.get("date")
@@ -2284,7 +2284,7 @@ def make_handler(
                 return
 
             if path == "/api/market-mainline":
-                from .market_mainline import report
+                from .market_mainline import published_report as report
 
                 query = parse_qs(parsed.query, keep_blank_values=True)
                 dates = query.get("date")

@@ -55,6 +55,7 @@ from .pipeline import (
     sync_universe,
 )
 from .report import print_console, print_frame, render_table, write_files
+from .runtime_metrics import measured
 from .scan import SCAN_COLUMNS, scan
 from .signals import (
     FLAG_LABELS,
@@ -513,6 +514,7 @@ def cmd_indicators(cfg: Config, args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- 报告类命令
+@measured("scan")
 def cmd_scan(cfg: Config, args: argparse.Namespace) -> int:
     store = open_store(cfg)
     trade_date = getattr(args, "trade_date", None) or store.latest_date()
@@ -576,6 +578,7 @@ def _cache_signal_result(store: Store, result) -> int:
     return store.upsert_daily_signals(frame.to_dict("records"), replace_columns=frame.columns)
 
 
+@measured("box")
 def cmd_box(cfg: Config, args: argparse.Namespace) -> int:
     """筛"放量收盘突破历史箱体上沿"的票，并写进每日信号缓存。"""
     store = open_store(cfg)
@@ -852,6 +855,7 @@ def _tiers_text(result: Dict[str, Any], entry: str) -> str:
     return "\n".join(lines)
 
 
+@measured("reversal")
 def cmd_doji(cfg: Config, args: argparse.Namespace) -> int:
     """筛"低位缩量十字星"（超跌企稳观察信号），并写进每日信号缓存。"""
     store = open_store(cfg)
@@ -966,6 +970,7 @@ DOJI_REPORT_COLUMNS = (
 )
 
 
+@measured("summary")
 def cmd_summary(cfg: Config, args: argparse.Namespace) -> int:
     """生成当日复盘总结（有 DeepSeek 密钥就用 AI，否则出规则版）。"""
     store = open_store(cfg)
@@ -1011,6 +1016,7 @@ def cmd_summary(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+@measured("signals")
 def cmd_signals(cfg: Config, args: argparse.Namespace) -> int:
     """筛"MACD/KDJ 金叉、布林下轨"等指标信号，出终端表格 + CSV/XLSX。"""
     store = open_store(cfg)
@@ -1020,10 +1026,7 @@ def cmd_signals(cfg: Config, args: argparse.Namespace) -> int:
         store.close()
         return 1
     calendar_days = int(cfg.get("signals.lookback_calendar_days", 30) or 30)
-    bars = store.load_recent_bars(
-        calendar_days=calendar_days, columns=SIGNAL_BAR_COLUMNS, end=trade_date
-    )
-    indicators = store.load_indicators(start=shift(trade_date, -calendar_days), end=trade_date)
+    bars, indicators = _signal_inputs(store, trade_date, calendar_days)
     symbols = store.symbols_df()
     log.info(
         "本地指标 %s 行（%s 起），开始筛选 %s",
@@ -1062,6 +1065,23 @@ def cmd_signals(cfg: Config, args: argparse.Namespace) -> int:
     )
     store.close()
     return 0
+
+
+def _signal_inputs(store, trade_date, calendar_days):
+    # detect uses only the latest two indicator dates in the configured window,
+    # and bars on the selected date. Preserve its missing-day fallback exactly.
+    start = shift(trade_date, -calendar_days)
+    dates = [row[0] for row in store.conn.execute(
+        "SELECT DISTINCT date FROM indicators WHERE date BETWEEN ? AND ? "
+        "ORDER BY date DESC LIMIT 2", (start, trade_date))]
+    selected = dates[0] if dates else trade_date
+    indicators = store.load_indicators(start=dates[-1] if dates else start, end=selected)
+    bars = store.load_bars(start=selected, end=selected, columns=SIGNAL_BAR_COLUMNS)
+    if dates and bars.empty and store.conn.execute(
+        "SELECT 1 FROM bars WHERE date BETWEEN ? AND ? LIMIT 1", (start, trade_date)
+    ).fetchone():
+        raise ValueError(f"{selected} 在本地行情里没有数据，无法筛选（先跑 update/backfill）")
+    return bars, indicators
 
 
 def _split_rules(raw: Optional[str]) -> Optional[List[str]]:
@@ -1229,6 +1249,7 @@ def _run_locked(cfg: Config, args: argparse.Namespace) -> int:
                         log.exception("个人机会准备归档失败")
 
 
+@measured("daily_pipeline")
 def _daily_pipeline(cfg: Config, args: argparse.Namespace) -> int:
     """服务器上的唯一入口：自愈同步 + 放量扫描 + 指标信号 + 报告/推送。"""
     store = open_store(cfg)
@@ -1281,12 +1302,16 @@ def _daily_pipeline(cfg: Config, args: argparse.Namespace) -> int:
             except Exception as exc:
                 log.warning("基准指数同步暂缓（%s），继续个股盘后任务", type(exc).__name__)
 
-            try:
-                failed = fill_history(store, client, cfg, limit=24, cooldown_days=7)
-                if failed:
-                    log.warning("长窗口日线回补失败 %s 只，下次继续", failed)
-            except Exception as exc:
-                log.warning("长窗口日线回补暂缓：%s", exc)
+            history_limit = int(cfg.get("sync.history_refresh_limit", 24))
+            if history_limit > 0:
+                try:
+                    failed = fill_history(store, client, cfg, limit=history_limit, cooldown_days=7)
+                    if failed:
+                        log.warning("长窗口日线回补失败 %s 只，下次继续", failed)
+                except Exception as exc:
+                    log.warning("长窗口日线回补暂缓：%s", exc)
+            else:
+                log.info("长窗口日线回补已暂停，本次继续收盘任务")
         if _indicators_due(cfg, args, expected, trade_date):
             sync_indicators(
                 store,

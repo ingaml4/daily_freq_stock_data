@@ -95,6 +95,7 @@ def collect(day, root, *, opener=urlopen, clock=now):
 
 def main():
     from .config import Config
+    from .request_cache import daily_lock
     from .store import Store
     from .limit_board import materialize
 
@@ -104,7 +105,11 @@ def main():
     parser.add_argument('--refresh-themes', action='store_true')
     args = parser.parse_args()
     cfg = Config.load()
-    with Store(cfg.path('store.path')) as store:
+    path = cfg.path('store.path')
+    with daily_lock(path) as acquired, Store(path) as store:
+        if not acquired:
+            print(json.dumps({'date': args.date, 'status': 'busy', 'reason': 'daily_batch_running'}))
+            return
         if args.collect:
             calendar = json.loads(store.get_meta('mairui_calendar:' + args.date[:4]) or '{}')
             if not calendar.get('days'):

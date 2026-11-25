@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from .personal_opportunity import build_personal_opportunity_payload
 from .readiness import code_version
+from .runtime_metrics import measured
 from .tzutil import now
 
 
@@ -46,6 +47,7 @@ def _atomic_write(path, content):
             os.unlink(name)
 
 
+@measured("publish_opportunities")
 def materialize(store, day):
     """Save a version and atomically update the day file; returns saved payload."""
     day = _day(day)
@@ -60,9 +62,7 @@ def materialize(store, day):
     return result
 
 
-def report(store, day):
-    """Read a valid day archive or disclose that the result was recomputed."""
-    day = _day(day)
+def _read_archive(store, day):
     path = _directory(store) / f'{day}.json'
     try:
         with path.open(encoding='utf-8') as source:
@@ -79,4 +79,38 @@ def report(store, day):
             return result
     except (OSError, ValueError, TypeError):
         pass
+    return None
+
+
+def report(store, day):
+    """Explicit research reader; missing archives are labelled recomputations."""
+    day = _day(day)
+    saved = _read_archive(store, day)
+    if saved is not None:
+        return saved
     return _payload(store, day, 'recomputed')
+
+
+def published_report(store, day):
+    """HTTP reads publications only; a missing archive never starts a scan."""
+    day = _day(day)
+    saved = _read_archive(store, day)
+    if saved is not None:
+        return saved
+    previous = None
+    # Canonical day files only: version archives and unfinished temp files stay untouched.
+    for path in sorted(_directory(store).glob('????-??-??.json'), reverse=True):
+        if path.stem < day and _read_archive(store, path.stem) is not None:
+            previous = path.stem
+            break
+    return {
+        'schema_version': '1.0', 'date': day, 'status': 'waiting', 'candidates': [],
+        'latest_available_date': previous,
+        'coverage': {'valid_current_bars': None, 'turnover_unknown': None,
+                     'history_session_count': None, 'market': None},
+        'mainline': {'publication_ready': False, 'previous_date': None,
+                     'previous_publication_ready': False, 'gaps': ['awaiting_published_archive'],
+                     'mappings': {}},
+        'limitations': [], 'generated_at': None, 'code_version': None,
+        'provenance': {'mode': 'unavailable', 'description': '该日归档尚未发布，等待日更完成。'},
+    }

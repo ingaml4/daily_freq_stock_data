@@ -168,7 +168,12 @@ def test_http_market_mainline_uses_existing_auth_and_exact_date(market):
         for query in ("date=2026-02-30", "date=", f"date={DAY}&date={DAY}", "limit=99"):
             assert requests.get(f"{url}?{query}", auth=auth, timeout=5).status_code == 400
         historical = requests.get(url, params={"date": DAYS[-2]}, auth=auth, timeout=5).json()
+        assert historical["date"] == DAYS[-2] and historical["status"] == "waiting"
+        assert not historical["publication_ready"]
+        assert materialize(market, DAYS[-2])
+        historical = requests.get(url, params={"date": DAYS[-2]}, auth=auth, timeout=5).json()
         assert historical["date"] == DAYS[-2] and historical["publication_ready"]
+        assert historical["publication"]["state"] == "archived"
         assert requests.get(url, auth=auth, timeout=5).json()["date"] == DAY
     finally:
         server.shutdown()

@@ -43,7 +43,7 @@ def test_personal_dates_reject_invalid_queries(server, path, query):
 @pytest.mark.parametrize("path", ROUTES[:2])
 def test_personal_dates_default_to_latest_bar(server, path, monkeypatch):
     monkeypatch.setattr("emscan.data_quality.turnover_quality", lambda conn, date: {"date": date})
-    monkeypatch.setattr("emscan.opportunity_archive.report",
+    monkeypatch.setattr("emscan.opportunity_archive.published_report",
                         lambda store, date: {"date": date})
     response = get(server, path)
     assert response.status_code == 200

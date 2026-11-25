@@ -6,6 +6,9 @@ from statistics import median
 from . import market_mainline
 
 
+_HISTORY_BATCH_SIZE = 96
+
+
 class _StoreView:
     def __init__(self, conn):
         self.conn = conn
@@ -48,6 +51,28 @@ def build_personal_opportunity_payload(conn, date: str):
         conn.execute('RELEASE personal_opportunity_read')
 
 
+def _stock_histories(conn, day, days):
+    if not days or days[0] != day:
+        return
+    # Only stocks present on the requested day can affect candidates or coverage.
+    secids = [row[0] for row in conn.execute(
+        'SELECT secid FROM bars WHERE date=? ORDER BY secid', (day,))]
+    for offset in range(0, len(secids), _HISTORY_BATCH_SIZE):
+        batch = secids[offset:offset + _HISTORY_BATCH_SIZE]
+        placeholders = ','.join('?' for _ in batch)
+        rows = defaultdict(list)
+        for row in conn.execute(
+            'SELECT b.secid,b.date,b.close,b.high,b.low,b.volume,b.amount,'
+            'b.pct_chg,b.turnover,b.source,s.code,s.name,s.is_st,s.listed_date,'
+            's.updated_at AS symbol_updated_at '
+            'FROM bars b LEFT JOIN symbols s ON s.secid=b.secid '
+            f'WHERE b.secid IN ({placeholders}) AND b.date>=? AND b.date<=? '
+            'ORDER BY b.secid,b.date', (*batch, days[-1], day)):
+            if all(_number(row[k], True) for k in ('close', 'high', 'low', 'volume', 'amount')) and row['low'] <= row['close'] <= row['high']:
+                rows[row['secid']].append(row)
+        yield from rows.items()
+
+
 def _build(conn, day):
     store = _StoreView(conn)
     main = market_mainline.report(store, day, use_archive=False)
@@ -66,18 +91,13 @@ def _build(conn, day):
                     'anchor_roles': [a['role'] for a in line['anchors'] if a['secid'] == sid]})
 
     days = [r[0] for r in conn.execute('SELECT date FROM trading_days WHERE date<=? ORDER BY date DESC LIMIT 90', (day,))]
-    rows = defaultdict(list)
-    if days and days[0] == day:
-        for row in conn.execute(
-            'SELECT b.*,s.code,s.name,s.is_st,s.listed_date,s.updated_at AS symbol_updated_at '
-            'FROM bars b LEFT JOIN symbols s ON s.secid=b.secid '
-            'WHERE b.date>=? AND b.date<=? ORDER BY b.secid,b.date', (days[-1], day)):
-            if all(_number(row[k], True) for k in ('close', 'high', 'low', 'volume', 'amount')) and row['low'] <= row['close'] <= row['high']:
-                rows[row['secid']].append(row)
     candidates = []
-    today_rows = [v[-1] for v in rows.values() if v and v[-1]['date'] == day]
+    valid_current_bars = turnover_unknown = 0
     finalized = bool(main['market'] and main['market']['after_close_snapshot'] and main['market']['ready'])
-    for sid, bars in rows.items():
+    for sid, bars in _stock_histories(conn, day, days):
+        if bars[-1]['date'] == day:
+            valid_current_bars += 1
+            turnover_unknown += not _number(bars[-1]['turnover'], True)
         if len(bars) < 61 or bars[-1]['date'] != day:
             continue
         cur, history = bars[-1], bars[-61:-1]
@@ -129,9 +149,9 @@ def _build(conn, day):
     candidates.sort(key=lambda x: x['secid'])
     return {'schema_version': '1.0', 'date': day,
             'purpose': '未经回测的日频机会准备候选，不是已验证荐买信号；A、B、C并列，不按涨幅排序。',
-            'status': 'prepared' if today_rows else 'waiting', 'candidates': candidates,
-            'coverage': {'valid_current_bars': len(today_rows), 'market': main['market'],
-                         'turnover_unknown': sum(not _number(r['turnover'], True) for r in today_rows),
+            'status': 'prepared' if valid_current_bars else 'waiting', 'candidates': candidates,
+            'coverage': {'valid_current_bars': valid_current_bars, 'market': main['market'],
+                         'turnover_unknown': turnover_unknown,
                          'history_session_count': len(days), 'requested_day_present': bool(days and days[0] == day)},
             'mainline': {'date': day, 'publication_ready': main['publication_ready'], 'gaps': main['gaps'],
                          'confirmed_count': len(main['mainlines']),
