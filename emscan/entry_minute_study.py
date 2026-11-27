@@ -42,7 +42,11 @@ def _evidence(row):
 
 def read_events(lines):
     """Decode versioned JSONL without changing evidence order or timestamps."""
-    result = []
+    return list(iter_events(lines))
+
+
+def iter_events(lines):
+    """The same envelope validation without retaining the entire input."""
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -54,8 +58,7 @@ def read_events(lines):
             raise ValueError(f"invalid evidence envelope on line {number}")
         if row["schema_version"] != 1:
             raise ValueError(f"unsupported evidence schema on line {number}")
-        result.append(row)
-    return result
+        yield row
 
 
 def _event(row, day, received, windows, ref, bounds, coverage_version=1):

@@ -4,13 +4,14 @@ import argparse
 import hashlib
 import json
 import sqlite3
+import tempfile
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import entry_minute_study
 from .entry_study import MODES, SHANGHAI, _cash, _is_dated_archive, market_sessions
-from .opportunity_archive import _atomic_write
+from .entry_evidence_io import PartitionedEvents, atomic_json
 
 
 def read_candidates(path, expected_sha256):
@@ -72,7 +73,8 @@ def attach_capture_config(path, day, archive_sha, candidates):
     return config["trade_date"], hashlib.sha256(raw).hexdigest()
 
 
-def replay_archive(conn, day, candidates, events, as_of, *, configured_entry_day=None):
+def replay_archive(conn, day, candidates, events, as_of, *, configured_entry_day=None,
+                   events_for_symbol=None):
     cutoff = as_of.astimezone(SHANGHAI)
     start = (date.fromisoformat(day) - timedelta(days=20)).isoformat()
     # Keep the real next trading date and D+5 even in a before-open rehearsal.
@@ -95,7 +97,9 @@ def replay_archive(conn, day, candidates, events, as_of, *, configured_entry_day
                                 (secid, day, complete_through.isoformat())):
             prices[secid][bar["date"]] = dict(bar)
     records = [entry_minute_study.replay_candidate(
-        {**row, "first_seen": first_seen[row["secid"]]}, events, days, prices[row["secid"]], as_of=cutoff
+        {**row, "first_seen": first_seen[row["secid"]]},
+        events_for_symbol(row["symbol"]) if events_for_symbol else events,
+        days, prices[row["secid"]], as_of=cutoff
     ) for row in candidates]
     mature = target <= complete_through.isoformat()
     report = {
@@ -130,30 +134,22 @@ def main():
         configured_day, config_digest = attach_capture_config(
             args.capture_config, day, args.archive_sha256.lower(), candidates
         )
-    events_digest = hashlib.sha256()
-
-    def decoded_lines(stream):
-        for index, line in enumerate(stream):
-            events_digest.update(line)
-            yield line.decode("utf-8-sig" if index == 0 else "utf-8")
-
-    with args.events.open("rb") as stream:
-        events = entry_minute_study.read_events(decoded_lines(stream))
-    with sqlite3.connect(args.db.resolve().as_uri() + "?mode=ro", uri=True) as conn:
-        conn.row_factory = sqlite3.Row
-        conn.execute("BEGIN")
-        report, orders = replay_archive(conn, day, candidates, events, args.as_of, configured_entry_day=configured_day)
+    args.out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='entry-evidence-', dir=args.out) as directory:
+        events = PartitionedEvents(args.events, [row['symbol'] for row in candidates], directory)
+        with sqlite3.connect(args.db.resolve().as_uri() + "?mode=ro", uri=True) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            report, orders = replay_archive(conn, day, candidates, None, args.as_of,
+                                           configured_entry_day=configured_day,
+                                           events_for_symbol=events.for_symbol)
     report["archive_sha256"] = args.archive_sha256.lower()
     report["archive"] = archive_info
     report["capture_config_sha256"] = config_digest
-    report["events_sha256"] = events_digest.hexdigest()
-    orders_bytes = (json.dumps(orders, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf8")
-    report["orders_sha256"] = hashlib.sha256(orders_bytes).hexdigest()
-    args.out.mkdir(parents=True, exist_ok=True)
-    for name, payload in (("orders.json", orders), ("report.json", report)):
-        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
-        _atomic_write(args.out / name, encoded)
-        print(name, hashlib.sha256(encoded.encode("utf8")).hexdigest())
+    report["events_sha256"] = events.sha256
+    report["orders_sha256"] = atomic_json(args.out / 'orders.json', orders)
+    print('orders.json', report['orders_sha256'])
+    print('report.json', atomic_json(args.out / 'report.json', report))
 
 
 if __name__ == "__main__":
