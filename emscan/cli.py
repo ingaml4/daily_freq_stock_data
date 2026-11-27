@@ -34,7 +34,7 @@ import pandas as pd
 from .box import box_features
 from .config import Config
 from .demo import synthesize
-from .doji import compute_reversal_features
+from .doji import reversal_features_for_date
 from .industry import describe as describe_tags
 from .industry import display_map as industry_map
 from .mairui import (
@@ -865,28 +865,16 @@ def cmd_doji(cfg: Config, args: argparse.Namespace) -> int:
         store.close()
         return 1
     log.info("底部反转评分：交易日 %s", trade_date)
-    from .doji import DOJI_BAR_COLUMNS
-
     window = int(cfg.get("reversal.drawdown_window", 120) or 120)
     store.prune_inactive_signals(trade_date)
-    bars = store.load_recent_bars(
-        max(window, 60) * 2 + 30, DOJI_BAR_COLUMNS, end=trade_date, require_active=True
-    )
     symbols = store.symbols_df()
     st_ids = (
         [str(x) for x in symbols.loc[symbols["is_st"] == 1, "secid"].tolist()]
         if symbols is not None and not symbols.empty and "is_st" in symbols.columns
         else []
     )
-    features = compute_reversal_features(bars, st_secids=st_ids, cfg=cfg)
+    features = reversal_features_for_date(store, cfg, trade_date, st_secids=st_ids)
     if features is not None and not features.empty:
-        features["date"] = trade_date
-        latest = bars[bars["date"].astype(str) == str(trade_date)]
-        keep = [x for x in ("close", "pct_chg", "amount", "turnover") if x in latest.columns]
-        if keep:
-            features = features.merge(
-                latest[["secid"] + keep].drop_duplicates(subset=["secid"]), on="secid", how="left"
-            )
         written = store.upsert_daily_signals(
             features.to_dict("records"), replace_columns=features.columns
         )

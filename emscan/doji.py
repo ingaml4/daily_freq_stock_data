@@ -40,6 +40,7 @@ import numpy as np
 import pandas as pd
 
 from .store import Store
+from .tzutil import shift
 
 log = logging.getLogger("emscan")
 
@@ -232,6 +233,44 @@ def scan_doji(
 
 
 # --------------------------------------------------------------------------- 反转信号（评分制）
+def reversal_features_for_date(store, cfg, trade_date, st_secids):
+    """Compute the existing reversal features with at most 96 stocks in memory."""
+    conf = cfg.get if cfg is not None else (lambda key, default=None: default)
+    window = int(conf("reversal.drawdown_window", 120) or 120)
+    start = shift(trade_date, -(max(window, 60) * 2 + 30))
+    conn = store.conn
+    conn.execute("SAVEPOINT reversal_features_read")
+    try:
+        secids = [row[0] for row in conn.execute(
+            "SELECT secid FROM bars WHERE date=? AND volume>0 AND close>0 ORDER BY secid",
+            (trade_date,),
+        )]
+        records = []
+        for offset in range(0, len(secids), 96):
+            batch = secids[offset:offset + 96]
+            placeholders = ",".join("?" for _ in batch)
+            bars = pd.read_sql_query(
+                f"SELECT {store._select_list(DOJI_BAR_COLUMNS)} FROM bars "
+                f"WHERE secid IN ({placeholders}) AND date BETWEEN ? AND ? "
+                "AND volume>0 AND close>0 ORDER BY secid,date",
+                conn, params=(*batch, start, trade_date),
+            )
+            features = compute_reversal_features(bars, st_secids=st_secids, cfg=cfg)
+            features["date"] = trade_date
+            latest = bars[bars["date"].astype(str) == str(trade_date)]
+            features = features.merge(
+                latest[["secid", "close", "pct_chg", "amount", "turnover"]]
+                .drop_duplicates(subset=["secid"]),
+                on="secid", how="left",
+            )
+            records.extend(features.to_dict("records"))
+        if not records:
+            return compute_reversal_features(pd.DataFrame(), st_secids=st_secids, cfg=cfg)
+        return pd.DataFrame(records)
+    finally:
+        conn.execute("RELEASE reversal_features_read")
+
+
 def compute_reversal_features(
     bars: pd.DataFrame,
     st_secids: Optional[Sequence[str]] = None,

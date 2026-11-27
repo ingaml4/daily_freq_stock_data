@@ -4,7 +4,9 @@ import pandas as pd
 import pytest
 from helpers import bar, make_cfg, trading_dates
 
-from emscan.doji import compute_doji_features
+from emscan import doji
+from emscan.doji import DOJI_BAR_COLUMNS, compute_doji_features, compute_reversal_features
+from emscan.store import Store
 from emscan.cli import main, open_store
 
 
@@ -92,3 +94,127 @@ def test_doji_command_writes_cache(tmp_path):
         or "放量" in str(row["rev_signals"])
     )
     assert "reversal" in str(row["signals"])
+
+
+def _original_reversal_features(store, cfg, day, st_secids):
+    window = int(cfg.get("reversal.drawdown_window", 120) or 120)
+    bars = store.load_recent_bars(
+        max(window, 60) * 2 + 30, DOJI_BAR_COLUMNS, end=day, require_active=True,
+    )
+    result = compute_reversal_features(bars, st_secids=st_secids, cfg=cfg)
+    if not result.empty:
+        result["date"] = day
+        latest = bars[bars["date"].astype(str) == day]
+        result = result.merge(
+            latest[["secid", "close", "pct_chg", "amount", "turnover"]]
+            .drop_duplicates(subset=["secid"]),
+            on="secid", how="left",
+        )
+    return result
+
+
+@pytest.mark.parametrize("window", [40, 120])
+def test_reversal_batches_preserve_features_dtypes_and_indexed_reads(tmp_path, monkeypatch, window):
+    cfg = make_cfg(tmp_path, {"reversal": {"drawdown_window": window}})
+    original, dates = _market()
+    secids = [f"1.{600000 + index:06}" for index in range(108)]
+    rows = []
+    lengths = [19, 20, 40, 60, 119, 120, 125]
+    for index, sid in enumerate(secids):
+        items = original.tail(lengths[index % len(lengths)]).to_dict("records")
+        for item in items:
+            item["secid"] = sid
+            if index % 5 == 0:
+                item["turnover"] = None
+        if index == 1:
+            items[-1]["volume"] = 0
+        elif index == 2:
+            items[-1]["close"] = 0
+        elif index == 3:
+            items.pop()
+        elif index == 4:
+            items[-1]["pct_chg"] = None
+        elif index == 5:
+            items[-1]["amount"] = None
+        elif index == 6:
+            items[-2]["volume"] = 0
+            items[-3]["close"] = 0
+        rows.extend(items)
+    st_secids = [secids[100]]
+    with Store(tmp_path / "reversal.sqlite").init_schema() as store:
+        store.upsert_bars(rows)
+        expected = _original_reversal_features(store, cfg, dates[-1], st_secids)
+        batch_sizes = []
+        original_compute = doji.compute_reversal_features
+
+        def compute_batch(bars, **kwargs):
+            batch_sizes.append(bars["secid"].nunique())
+            assert bars["volume"].gt(0).all() and bars["close"].gt(0).all()
+            return original_compute(bars, **kwargs)
+
+        monkeypatch.setattr(doji, "compute_reversal_features", compute_batch)
+        statements = []
+        store.conn.set_trace_callback(statements.append)
+        actual = doji.reversal_features_for_date(store, cfg, dates[-1], st_secids)
+        store.conn.set_trace_callback(None)
+        pd.testing.assert_frame_equal(actual, expected)
+        assert batch_sizes == [96, 9]
+        assert actual["secid"].tolist() == sorted(set(secids) - set(secids[1:4]))
+        assert actual.loc[actual.secid == secids[100], "s_reversal"].item() == 0
+        pd.testing.assert_frame_equal(
+            actual[actual.s_reversal == 1].sort_values(["rev_score", "doji_vol_ratio"], ascending=[False, True]).head(100),
+            expected[expected.s_reversal == 1].sort_values(["rev_score", "doji_vol_ratio"], ascending=[False, True]).head(100),
+        )
+        history_queries = [sql for sql in statements if "WHERE secid IN (" in sql]
+        assert len(history_queries) == 2
+        for sql in history_queries:
+            plan = [row[3] for row in store.conn.execute("EXPLAIN QUERY PLAN " + sql)]
+            assert any("SEARCH bars USING INDEX sqlite_autoindex_bars_1" in step for step in plan)
+            assert not any("TEMP B-TREE" in step for step in plan)
+        current_query = next(sql for sql in statements if sql.startswith("SELECT secid FROM bars WHERE date="))
+        plan = [row[3] for row in store.conn.execute("EXPLAIN QUERY PLAN " + current_query)]
+        assert any("idx_bars_date" in step for step in plan)
+
+
+def test_reversal_batches_keep_one_read_snapshot(tmp_path, monkeypatch):
+    cfg = make_cfg(tmp_path)
+    original, dates = _market()
+    secids = [f"1.{600000 + index:06}" for index in range(98)]
+    with Store(tmp_path / "snapshot.sqlite").init_schema() as store:
+        store.upsert_bars([
+            dict(row, secid=sid)
+            for sid in secids for row in original.to_dict("records")
+        ])
+        expected = _original_reversal_features(store, cfg, dates[-1], [])
+        original_compute = doji.compute_reversal_features
+        written = False
+
+        def compute_batch(bars, **kwargs):
+            nonlocal written
+            if not written:
+                with Store(store.path) as writer:
+                    with writer.conn:
+                        writer.conn.execute(
+                            "UPDATE bars SET close=close+1 WHERE secid=? AND date=?",
+                            (secids[-1], dates[-1]),
+                        )
+                written = True
+            return original_compute(bars, **kwargs)
+
+        monkeypatch.setattr(doji, "compute_reversal_features", compute_batch)
+        actual = doji.reversal_features_for_date(store, cfg, dates[-1], [])
+        pd.testing.assert_frame_equal(actual, expected)
+        assert not store.conn.in_transaction
+        assert store.conn.execute(
+            "SELECT close FROM bars WHERE secid=? AND date=?", (secids[-1], dates[-1]),
+        ).fetchone()[0] == pytest.approx(original.iloc[-1].close + 1)
+
+
+def test_reversal_batches_keep_empty_schema(tmp_path):
+    cfg = make_cfg(tmp_path)
+    with Store(tmp_path / "empty.sqlite").init_schema() as store:
+        store.upsert_bars([bar("1.600001", "2026-11-26", 0)])
+        expected = _original_reversal_features(store, cfg, "2026-11-27", [])
+        actual = doji.reversal_features_for_date(store, cfg, "2026-11-27", [])
+        pd.testing.assert_frame_equal(actual, expected)
+        assert not store.conn.in_transaction
